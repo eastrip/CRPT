@@ -479,6 +479,8 @@
     </button>
   </header>
 
+  <button id="notice" onclick="doSave()" style="display:none;width:100%;flex-shrink:0;padding:10px 12px;background:transparent;border:none;border-bottom:1px solid var(--border);font-family:'DM Mono',monospace;font-size:11px;line-height:1.4;text-align:center;cursor:pointer"></button>
+
   <main>
     <div class="section active" id="section-investments">
       <div style="position:sticky;top:0;background:#000;z-index:10;padding:10px 0 0">
@@ -802,7 +804,7 @@
           <input class="form-input" id="suiviAmount" type="number" placeholder="0.00" step="any" />
         </div>
         <div class="form-group">
-          <label class="form-label">Objectif  %</label>
+          <label class="form-label">Objectif  %</label>
           <input class="form-input" id="suiviObjectif" type="number" placeholder="5" step="any" />
         </div>
       </div>
@@ -928,6 +930,7 @@
         <button class="modal-btn cancel" onclick="closeRestoreModal()">ANNULER</button>
         <button class="modal-btn confirm" onclick="doRestore()" style="background:#ffffff;color:#000;border-color:#ffffff">RESTAURER</button>
       </div>
+      <button class="modal-btn cancel" id="btnRestorePrev" onclick="restorePrevious()" style="display:none;width:100%;margin-top:12px">ANNULER LA DERNIÈRE RESTAURATION</button>
     </div>
   </div>
 </div>
@@ -936,14 +939,14 @@
 <div class="modal-overlay" id="confirmModal">
   <div class="modal" style="max-width:340px;margin:0 auto 0;">
     <div class="modal-header">
-      <span class="modal-title">Confirmer la suppression</span>
+      <span class="modal-title" id="confirmTitle">Confirmer la suppression</span>
       <button class="modal-close" onclick="closeConfirmModal()">×</button>
     </div>
     <div class="modal-body">
       <p id="confirmText" style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);letter-spacing:.08em;line-height:1.7;margin-bottom:20px;"></p>
       <div class="modal-actions">
         <button class="modal-btn cancel" onclick="closeConfirmModal()">ANNULER</button>
-        <button class="modal-btn danger" onclick="doConfirmedDelete()">SUPPRIMER</button>
+        <button class="modal-btn danger" id="confirmBtn" onclick="doConfirmedDelete()">SUPPRIMER</button>
       </div>
     </div>
   </div>
@@ -953,12 +956,39 @@
 
 <script>
 
-  // ── Safe localStorage wrapper ──
+  // ── Safe localStorage wrapper ── (set renvoie false si l'écriture échoue)
   const store = {
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
-    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+    set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } },
     remove: (k) => { try { localStorage.removeItem(k); } catch {} }
   };
+
+  // ── Bandeau : échec d'enregistrement ou rappel de sauvegarde ──
+  const BACKUP_REMINDER_DAYS = 7;
+  let saveFailed = false;
+
+  function hasUserData(d) {
+    return !!((d.cryptos || []).length || (d.investments || []).length || (d.memo || []).length
+      || Object.values(d.suivi || {}).some(l => l.some(e => e.amount > 0)));
+  }
+
+  function updateNotice() {
+    const el = document.getElementById('notice');
+    if (!el) return;
+    let msg = '';
+    if (saveFailed) {
+      msg = '⚠ Enregistrement impossible sur cet appareil. Touche ici pour sauvegarder.';
+    } else if (hasUserData(appData)) {
+      const last = Number(store.get('lastBackupAt')) || 0;
+      const changed = Number(store.get('dataChangedAt')) || 0;
+      const days = Math.floor((Date.now() - last) / 86400000);
+      if (!last) msg = 'Aucune sauvegarde enregistrée. Touche ici pour sauvegarder.';
+      else if (changed > last && days >= BACKUP_REMINDER_DAYS) msg = `Dernière sauvegarde il y a ${days} jours. Touche ici pour sauvegarder.`;
+    }
+    el.textContent = msg;
+    el.style.display = msg ? 'block' : 'none';
+    el.style.color = saveFailed ? 'var(--red)' : 'var(--orange)';
+  }
 
   let appData = JSON.parse(store.get('portfolioData') || 'null') || {
     investments: [], cryptos: [], createdAt: new Date().toISOString()
@@ -998,7 +1028,7 @@
         if (wrap && appData.cryptos.length) { wrap.style.display = 'block'; if (bar) bar.style.width = '0%'; }
       } catch(e) {}
     }
-    else if (tab === 'suivi') renderSuivi();
+    else if (tab === 'suivi') { stopStreams(); renderSuivi(); }
     else if (tab === 'memo') {
       try {
         renderMemo();
@@ -1018,12 +1048,23 @@
         updateMemoProgress();
       } catch(e) { }
     }
-    else {
-      wsActive = false;
-      if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
-      if (wsBinance) { wsBinance.onclose = null; wsBinance.close(); wsBinance = null; }
-      if (wsBybit)   { wsBybit.onclose   = null; wsBybit.close();   wsBybit   = null; }
-    }
+    else stopStreams();
+  }
+
+  function stopStreams() {
+    wsActive = false;
+    if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+    if (window._athInterval) { clearInterval(window._athInterval); window._athInterval = null; }
+    if (wsBinance) { wsBinance.onclose = null; wsBinance.close(); wsBinance = null; }
+    if (wsBybit)   { wsBybit.onclose   = null; wsBybit.close();   wsBybit   = null; }
+  }
+
+  // Tri numérique ; les valeurs absentes restent toujours en dernier
+  function compareValues(a, b, desc) {
+    if (a == null && b == null) return 0;
+    if (a == null) return 1;
+    if (b == null) return -1;
+    return desc ? b - a : a - b;
   }
 
   let _rawSort = store.get('portfolioSort') || null;
@@ -1182,6 +1223,7 @@
         const mbar  = document.getElementById('memoProgress');
         if (mwrap && (appData.memo||[]).length) { mwrap.style.display = 'block'; if (mbar) mbar.style.width = '0%'; }
         setTimeout(() => {
+          if (!wsActive) return;
           appData.cryptos.forEach(c => {
             if (!BYBIT_ONLY.has(c.symbol) && !liveData[c.symbol]) {
               if (!liveData[c.symbol]) liveData[c.symbol] = { price: null, change24h: null, notFound: true };
@@ -1346,21 +1388,13 @@
       ? appData.cryptos.filter(c => activeFilters.has(c.category || 'CEX'))
       : [...appData.cryptos];
     if (currentSort === 'pnl-desc' || currentSort === 'pnl-asc') {
-      const dir = currentSort === 'pnl-desc' ? -1 : 1;
-      sorted.sort((a, b) => {
-        const la = liveData[a.symbol] || {}, lb = liveData[b.symbol] || {};
-        const pa = la.price != null ? ((la.price - a.buyPrice) / a.buyPrice) * 100 : -Infinity;
-        const pb = lb.price != null ? ((lb.price - b.buyPrice) / b.buyPrice) * 100 : -Infinity;
-        return dir * (pb - pa);
-      });
+      const pnlOf = (c) => {
+        const price = liveData[c.symbol]?.price;
+        return price != null ? ((price - c.buyPrice) / c.buyPrice) * 100 : null;
+      };
+      sorted.sort((a, b) => compareValues(pnlOf(a), pnlOf(b), currentSort === 'pnl-desc'));
     } else if (currentSort === '24h-desc' || currentSort === '24h-asc') {
-      const dir = currentSort === '24h-desc' ? -1 : 1;
-      sorted.sort((a, b) => {
-        const la = liveData[a.symbol] || {}, lb = liveData[b.symbol] || {};
-        const ca = la.change24h != null ? la.change24h : -Infinity;
-        const cb = lb.change24h != null ? lb.change24h : -Infinity;
-        return dir * (cb - ca);
-      });
+      sorted.sort((a, b) => compareValues(liveData[a.symbol]?.change24h, liveData[b.symbol]?.change24h, currentSort === '24h-desc'));
     }
 
     sorted.forEach((crypto, idx) => {
@@ -1384,7 +1418,7 @@
         return 'pnl-darkred';
       })();
       const chgClass = change == null ? '' : change >= 0 ? 'up' : 'down';
-      const pnlStr = pnl == null ? '—' : (pnl >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(pnl)) + (pnlPct != null ? ' (' + (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + ' %)' : '');
+      const pnlStr = pnl == null ? '—' : (pnl >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(pnl)) + (pnlPct != null ? ' (' + (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + ' %)' : '');
       const chgStr = change == null ? '—' : (change >= 0 ? '+' : '') + change.toFixed(2) + ' %';
       const notFound = liveData[crypto.symbol]?.notFound;
       const iconUrl = iconCache[crypto.symbol]?.url || null;
@@ -1461,8 +1495,9 @@
         }
         if (live.change24h != null && live.price != null) {
           const cur = live.price * crypto.qty;
-          val24 += cur * (live.change24h / 100);
-          base24 += live.price * crypto.qty / (1 + live.change24h / 100);
+          const prev = cur / (1 + live.change24h / 100); // valeur il y a 24h
+          val24 += cur - prev;
+          base24 += prev;
           has24h = true;
         }
       });
@@ -1493,7 +1528,7 @@
     // Total PnL
     if (globalT.hasPnl) {
       const pct = globalT.buy > 0 ? (globalT.pnl / globalT.buy) * 100 : null;
-      sumPnlEl.innerHTML = (globalT.pnl >= 0 ? '+' : '') + '$ ' + fmt(Math.abs(globalT.pnl)) + (pct != null ? '<br><span style="font-size:11px">(' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + ' %)</span>' : '');
+      sumPnlEl.innerHTML = (globalT.pnl >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(globalT.pnl)) + (pct != null ? '<br><span style="font-size:11px">(' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + ' %)</span>' : '');
       const pnlPctGlobal = globalT.buy > 0 ? (globalT.pnl / globalT.buy) * 100 : null;
       const pnlColor = globalT.pnl >= 0 ? '#089981'
         : pnlPctGlobal == null ? '#F23645'
@@ -1514,7 +1549,7 @@
       if (subPnlEl) {
         if (isFiltered && filteredT.hasPnl && filteredT.pnl !== globalT.pnl) {
           const fpct = filteredT.buy > 0 ? (filteredT.pnl / filteredT.buy) * 100 : null;
-          subPnlEl.textContent = 'dont ' + (filteredT.pnl >= 0 ? '+' : '') + '$ ' + fmt(Math.abs(filteredT.pnl)) + (fpct != null ? ' (' + (fpct >= 0 ? '+' : '') + fpct.toFixed(1) + ' %)' : '');
+          subPnlEl.textContent = 'dont ' + (filteredT.pnl >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(filteredT.pnl)) + (fpct != null ? ' (' + (fpct >= 0 ? '+' : '') + fpct.toFixed(1) + ' %)' : '');
           subPnlEl.style.color = filteredT.pnl >= 0 ? 'var(--green)' : 'var(--red)';
           subPnlEl.style.opacity = '0.75';
         } else { subPnlEl.textContent = ''; }
@@ -1524,14 +1559,14 @@
     // 24h
     if (globalT.has24h) {
       const pct = globalT.base24 > 0 ? (globalT.val24 / globalT.base24) * 100 : 0;
-      sum24hEl.innerHTML = '$ ' + fmt(Math.abs(globalT.val24)) + '<br><span style="font-size:11px">(' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + ' %)</span>';
+      sum24hEl.innerHTML = (globalT.val24 >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(globalT.val24)) + '<br><span style="font-size:11px">(' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + ' %)</span>';
       sum24hEl.className = 'summary-value ' + (globalT.val24 >= 0 ? 'up' : 'down');
       const h24Cell = sum24hEl.closest('.summary-cell');
       if (h24Cell) h24Cell.style.borderColor = globalT.val24 >= 0 ? 'rgba(8,153,129,0.5)' : 'rgba(242,54,69,0.5)';
       if (sub24hEl) {
         if (isFiltered && filteredT.has24h && filteredT.val24 !== globalT.val24) {
           const fpct = filteredT.base24 > 0 ? (filteredT.val24 / filteredT.base24) * 100 : 0;
-          sub24hEl.textContent = 'dont $ ' + fmt(Math.abs(filteredT.val24)) + ' (' + (fpct >= 0 ? '+' : '') + fpct.toFixed(2) + ' %)';
+          sub24hEl.textContent = 'dont ' + (filteredT.val24 >= 0 ? '+' : '-') + '$ ' + fmt(Math.abs(filteredT.val24)) + ' (' + (fpct >= 0 ? '+' : '') + fpct.toFixed(2) + ' %)';
           sub24hEl.style.color = filteredT.val24 >= 0 ? 'var(--green)' : 'var(--red)';
           sub24hEl.style.opacity = '0.75';
         } else { sub24hEl.textContent = ''; }
@@ -1627,7 +1662,10 @@
 
   function closeConfirmModal() {
     document.getElementById('confirmModal').classList.remove('open');
+    document.getElementById('confirmTitle').textContent = 'Confirmer la suppression';
+    document.getElementById('confirmBtn').textContent = 'SUPPRIMER';
     pendingDeleteIdx = -1;
+    pendingRestore = null;
   }
 
   function deleteCrypto(idx) {
@@ -1638,7 +1676,9 @@
 
   // ── Persist ──
   function saveData() {
-    store.set('portfolioData', JSON.stringify(appData));
+    saveFailed = !store.set('portfolioData', JSON.stringify(appData));
+    if (!saveFailed) store.set('dataChangedAt', String(Date.now()));
+    updateNotice();
     // Clean iconCache — keep only symbols used in the app
     const usedSymbols = new Set([
       ...appData.cryptos.map(c => c.symbol),
@@ -1649,7 +1689,8 @@
     Object.keys(iconCache).forEach(k => {
       if (!usedSymbols.has(k)) { delete iconCache[k]; dirty = true; }
     });
-    if (dirty) try { store.set('iconCache', JSON.stringify(iconCache)); } catch {}
+    if (dirty) store.set('iconCache', JSON.stringify(iconCache));
+    return !saveFailed;
   }
 
   // ── Backup ──
@@ -1672,6 +1713,8 @@
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 5000);
       }
+      store.set('lastBackupAt', String(Date.now()));
+      updateNotice();
     } catch (e) {
       if (e.name !== 'AbortError') showToast('Erreur de partage', 'error');
     } finally {
@@ -1699,6 +1742,7 @@
     document.getElementById('fileInput').value = '';
     document.getElementById('pasteInput').value = '';
     setRestoreMode('file');
+    document.getElementById('btnRestorePrev').style.display = store.get('portfolioDataPrev') ? 'block' : 'none';
     document.getElementById('restoreModal').classList.add('open');
   }
   function closeRestoreModal() { document.getElementById('restoreModal').classList.remove('open'); }
@@ -1706,34 +1750,77 @@
     selectedFile = e.target.files[0];
     if (selectedFile) document.getElementById('fileSelectedLabel').textContent = selectedFile.name;
   }
+  let pendingRestore = null;
+
+  // Vérifie une sauvegarde avant de toucher aux données ; lève une erreur lisible sinon
+  function parseBackup(text) {
+    let d;
+    try { d = JSON.parse(text); } catch { throw new Error('JSON invalide'); }
+    const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const numOrEmpty = (v) => v == null || typeof v === 'number';
+    if (!isObj(d) || !['cryptos', 'investments', 'suivi', 'memo'].some(k => k in d)) throw new Error('Ce fichier n\'est pas une sauvegarde');
+    if (!d.cryptos) d.cryptos = [];
+    if (!d.investments) d.investments = [];
+    if (!d.suivi || (Array.isArray(d.suivi) && !d.suivi.length)) d.suivi = {};
+    if (!d.memo) d.memo = [];
+    const check = (ok, name) => { if (!ok) throw new Error('Sauvegarde abîmée : ' + name); };
+    check(Array.isArray(d.cryptos) && d.cryptos.every(c => isObj(c) && typeof c.symbol === 'string'
+      && typeof c.buyPrice === 'number' && typeof c.qty === 'number'), 'cryptos');
+    check(Array.isArray(d.investments) && d.investments.every(i => isObj(i) && typeof i.date === 'string'
+      && typeof i.platform === 'string' && numOrEmpty(i.eur) && numOrEmpty(i.usd)), 'investissements');
+    check(isObj(d.suivi) && Object.values(d.suivi).every(l => Array.isArray(l)
+      && l.every(e => isObj(e) && typeof e.sym === 'string' && numOrEmpty(e.amount))), 'suivi');
+    check(Array.isArray(d.memo) && d.memo.every(m => {
+      if (!isObj(m) || typeof m.sym !== 'string') return false;
+      if (!m.preds) m.preds = [];
+      return Array.isArray(m.preds) && m.preds.every(p => isObj(p) && typeof p.date === 'string' && typeof p.price === 'number');
+    }), 'memo');
+    return d;
+  }
+
+  function askRestore(text) {
+    let data;
+    try { data = parseBackup(text); } catch (err) { showToast(err.message, 'error'); return; }
+    const count = (d) => `${(d.investments || []).length} invest., ${Object.values(d.suivi || {}).flat().length} lignes de suivi, ${(d.cryptos || []).length} PnL, ${(d.memo || []).length} memo`;
+    pendingRestore = data;
+    pendingDeleteType = 'restore';
+    document.getElementById('confirmTitle').textContent = 'Confirmer la restauration';
+    document.getElementById('confirmBtn').textContent = 'REMPLACER';
+    document.getElementById('confirmText').textContent = `Données actuelles : ${count(appData)}. Elles seront remplacées par : ${count(data)}. Une copie des données actuelles est gardée.`;
+    closeRestoreModal();
+    setTimeout(() => document.getElementById('confirmModal').classList.add('open'), 200);
+  }
+
+  function applyRestore() {
+    if (!pendingRestore) return;
+    // Copie de sécurité d'abord : sans elle, on ne remplace rien
+    if (hasUserData(appData) && !store.set('portfolioDataPrev', JSON.stringify(appData))) {
+      showToast('Copie impossible, rien n\'a changé', 'error');
+      return;
+    }
+    appData = pendingRestore;
+    const ok = saveData();
+    renderCryptos(); renderInvestments(); renderSuivi(); renderMemo();
+    if (ok) showToast('Données restaurées', 'success');
+    else showToast('Restauré, mais non enregistré', 'error');
+  }
+
+  function restorePrevious() {
+    const prev = store.get('portfolioDataPrev');
+    if (prev) askRestore(prev);
+  }
+
   function doRestore() {
     if (restoreMode === 'paste') {
       const text = document.getElementById('pasteInput').value.trim();
       if (!text) { showToast('Aucun contenu collé', 'error'); return; }
-      try {
-        appData = JSON.parse(text);
-        if (!appData.cryptos) appData.cryptos = [];
-        if (!appData.investments) appData.investments = [];
-        if (!appData.suivi) appData.suivi = {};
-        if (!appData.memo) appData.memo = [];
-        saveData(); renderCryptos(); renderInvestments(); renderSuivi(); renderMemo(); closeRestoreModal();
-        showToast('Données restaurées', 'success');
-      } catch(err) { showToast('JSON invalide : ' + err.message, 'error'); }
+      askRestore(text);
       return;
     }
     if (!selectedFile) { showToast('Aucun fichier sélectionné', 'error'); return; }
     const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        appData = JSON.parse(e.target.result);
-        if (!appData.cryptos) appData.cryptos = [];
-        if (!appData.investments) appData.investments = [];
-        if (!appData.suivi) appData.suivi = {};
-        if (!appData.memo) appData.memo = [];
-        saveData(); renderCryptos(); renderInvestments(); renderSuivi(); renderMemo(); closeRestoreModal();
-        showToast('Données restaurées', 'success');
-      } catch { showToast('Fichier JSON invalide', 'error'); }
-    };
+    reader.onload = (e) => askRestore(e.target.result);
+    reader.onerror = () => showToast('Fichier illisible', 'error');
     reader.readAsText(selectedFile);
   }
 
@@ -1750,7 +1837,9 @@
 
   ['cryptoModal','invModal','suiviModal','restoreModal','confirmModal','chartModal','memoModal','predModal'].forEach(id => {
     document.getElementById(id).addEventListener('click', function(e) {
-      if (e.target === this) this.classList.remove('open');
+      if (e.target !== this) return;
+      if (id === 'confirmModal') closeConfirmModal();
+      else this.classList.remove('open');
     });
   });
 
@@ -1921,6 +2010,20 @@
     document.getElementById('invModal').classList.remove('open');
   }
 
+  // Le suivi ne suit la plateforme que si elle n'a plus aucun investissement ; il est fusionné, jamais écrasé
+  function syncSuiviPlatform(from, to) {
+    const src = appData.suivi[from];
+    if (from === to || !src || appData.investments.some(i => i.platform === from)) return;
+    const dest = appData.suivi[to] || [];
+    src.forEach(e => {
+      const usdc = e.sym === 'USDC' ? dest.find(x => x.sym === 'USDC') : null;
+      if (usdc) usdc.amount = (usdc.amount || 0) + (e.amount || 0);
+      else dest.push(e);
+    });
+    appData.suivi[to] = dest;
+    delete appData.suivi[from];
+  }
+
   function saveInv() {
     const date = document.getElementById('invDate').value;
     const eur = parseFloat(document.getElementById('invEur').value) || 0;
@@ -1938,10 +2041,7 @@
     if (editingInvIdx >= 0) {
       const oldPlatform = appData.investments[editingInvIdx].platform;
       appData.investments[editingInvIdx] = entry;
-      if (oldPlatform !== platform && appData.suivi[oldPlatform]) {
-        appData.suivi[platform] = appData.suivi[oldPlatform];
-        delete appData.suivi[oldPlatform];
-      }
+      syncSuiviPlatform(oldPlatform, platform);
     } else {
       appData.investments.push(entry);
     }
@@ -1967,7 +2067,9 @@
   }
 
   function doConfirmedDelete() {
-    if (pendingDeleteType === 'inv') {
+    if (pendingDeleteType === 'restore') {
+      applyRestore();
+    } else if (pendingDeleteType === 'inv') {
       appData.investments.splice(pendingDeleteIdx, 1);
       saveData(); renderInvestments();
       showToast('Investissement supprimé', 'success');
@@ -2027,12 +2129,12 @@
     });
     if (subEurEl) {
       if (activeInvCats.size > 0 && filteredEur !== totalEur) {
-        subEurEl.textContent = 'dont ' + fmtCurrency(filteredEur, '€');
+        subEurEl.textContent = 'dont ' + fmtCurrency(filteredEur, '€');
       } else { subEurEl.textContent = ''; }
     }
     if (subUsdEl) {
       if (activeInvCats.size > 0 && filteredUsd !== totalUsd) {
-        subUsdEl.textContent = 'dont ' + fmtCurrency(filteredUsd, '$');
+        subUsdEl.textContent = 'dont ' + fmtCurrency(filteredUsd, '$');
       } else { subUsdEl.textContent = ''; }
     }
     updateInvFilterUI();
@@ -2295,7 +2397,7 @@
       const memoPriceStr = memoLive && memoLive.price ? '$ ' + fmt(memoLive.price) : '';
       const memoAth = getATH(m.sym);
       const memoAthPct = memoAth && memoLive && memoLive.price ? (((memoAth - memoLive.price) / memoLive.price) * 100) : null;
-      const memoAthStr = memoAth ? '$ ' + fmt(memoAth) + (memoAthPct != null ? ' (' + (memoAthPct >= 0 ? '+' : '') + memoAthPct.toFixed(0) + ' %)' : '') : null;
+      const memoAthStr = memoAth ? '$ ' + fmt(memoAth) + (memoAthPct != null ? ' (' + (memoAthPct >= 0 ? '+' : '') + memoAthPct.toFixed(0) + ' %)' : '') : null;
       const card = document.createElement('div');
       card.className = 'memo-card';
       let predsHtml = '';
@@ -2330,7 +2432,10 @@
             <span style="font-family:'DM Mono',monospace;font-size:8px;padding:1px 5px;border-radius:2px;border:1px solid rgba(255,255,255,0.4);color:rgba(255,255,255,0.8);flex:0 0 auto">${hLabels[autoHorizon]}</span>
             <div class="card-actions" style="margin-left:auto">
               <button class="card-btn edit" onclick="openPredModal(${mi}, ${realPi})">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
               </button>
             </div>
           </div>
@@ -2341,19 +2446,27 @@
         <div class="memo-header">
           ${iconHtml}
           <span class="memo-sym">${m.sym}</span>
-          ${memoAthStr ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);margin-left:auto;margin-right:8px">ATH <span style='color:var(--text-dim)'>${memoAthStr}</span></span>` : '<span style="margin-left:auto"></span>'}
+          ${memoAthStr ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);margin-left:auto;margin-right:8px">ATH <span style='color:var(--text-dim)'>${memoAthStr}</span></span>` : '<span style="margin-left:auto"></span>'}
           <div class="card-actions">
             <button class="card-btn edit" onclick="openMemoModal(${mi})">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
             </button>
             <button class="card-btn del" onclick="askDeleteMemoDirect(${mi})">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6l-1 14H6L5 6"/>
+                <path d="M10 11v6M14 11v6"/>
+                <path d="M9 6V4h6v2"/>
+              </svg>
             </button>
           </div>
         </div>
         ${(memoBuyPrice || memoPriceStr) ? `<div style="display:flex;justify-content:flex-end;gap:16px;padding:3px 8px 3px 0">
-          ${memoBuyPrice ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:#444444">Achat $ ${fmt(memoBuyPrice)}</span>` : ''}
-          ${memoPriceStr ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--green)">Marché ${memoPriceStr}</span>` : ''}
+          ${memoBuyPrice ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:#444444">Achat $ ${fmt(memoBuyPrice)}</span>` : ''}
+          ${memoPriceStr ? `<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--green)">Marché ${memoPriceStr}</span>` : ''}
         </div>` : ''}
         ${m.note ? `<div class="memo-note-text">${m.note}</div>` : ''}
         ${predsHtml}
@@ -2595,8 +2708,9 @@
     const isFiltered = activeSuiviCatsArr.length > 0 || suiviUSDCFilter;
     if (isFiltered) {
       let fp = activeSuiviCatsArr.length > 0
-        ? [...new Set((appData.investments || []).filter(i => activeSuiviCatsArr.includes(i.category)).map(i => i.platform))]
+        ? [...new Set((appData.investments || []).filter(i => activeSuiviCatsArr.includes(i.category || 'CEX')).map(i => i.platform))]
         : Object.keys(appData.suivi || {});
+      if (activeSuiviSubs.size > 0) fp = fp.filter(p => activeSuiviSubs.has(p));
       if (suiviUSDCFilter) {
         fp = fp.filter(p => {
           const usdc = (appData.suivi[p] || []).find(e => e.sym === 'USDC');
@@ -2670,7 +2784,7 @@
     if (subSuiviEl) {
       const parts = [];
       if (isFiltered && filtSuivi !== allPlatformSuivi && !suiviUSDCFilter) parts.push('dont $ ' + fmt(filtSuivi) + (pctFilt != null ? '  (' + pctFilt.toFixed(1) + ' %)' : ''));
-      if (totalUSDC > 0) parts.push('USDC dispo $ ' + fmt(totalUSDC));
+      if (totalUSDC > 0) parts.push('USDC dispo $ ' + fmt(totalUSDC));
       subSuiviEl.textContent = parts.join('  ·  ');
     }
 
@@ -2808,7 +2922,7 @@
     document.getElementById('chartModal').classList.add('open');
     const countEl = document.getElementById('chartCount'); if (countEl) countEl.textContent = '(' + items.length + ')';
 
-    
+
     const bars = document.getElementById('chartBars');
     bars.innerHTML = '';
     const maxVal = items[0].value; // already sorted desc
@@ -2853,6 +2967,11 @@
 
   // ── Init ──
   try {
+    // Teste l'écriture dès l'ouverture, puis demande à Safari de conserver les données
+    saveFailed = !store.set('storageProbe', '1');
+    store.remove('storageProbe');
+    updateNotice();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     updateSortUI();
     updateFilterUI();
     updateInvFilterUI();
